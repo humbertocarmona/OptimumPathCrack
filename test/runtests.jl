@@ -718,3 +718,17 @@ end
     @test all(1 / sqrt(2) - 0.02 .<= df.eta .<= 1.02)        # uniform grid: η in [1/√2, 1]
     @test all(df.ne_e0p1 .<= df.ne_e0p3 .<= df.ne_e1p0)
 end
+
+@testset "city lattice: median local block time" begin
+    # uniform grid: the median local block time is the median quantile over the mean
+    β = 2.0
+    _, _, _, w, r = buildCityLattice(64, 64; beta = β, oneway_fraction = 0.0, arterial_fraction = 0.0,
+        road_cv = 0.0, seed = 1)
+    d = DisorderDist(β)
+    @test metadata(r, "local_median_weight") ≈ quantile(d, 0.5) / mean(d) rtol = 1e-3
+    # fast roads are excluded: the median stays that of the local blocks
+    _, _, _, w2, r2 = buildCityLattice(64, 64; beta = β, oneway_fraction = 0.0, arterial_spacing = 8,
+        arterial_speedup = 5.0, road_cv = 0.0, seed = 1)
+    @test metadata(r2, "local_median_weight") ≈ quantile(d, 0.5) / mean(d) rtol = 1e-2
+    @test median(nonzeros(w2)) < metadata(r2, "local_median_weight")
+end

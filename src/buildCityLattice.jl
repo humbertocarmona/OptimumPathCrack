@@ -124,8 +124,10 @@ Geometry:
   `0` two-way) and `mean_weight` (of the road's fast blocks for an arterial road; its
   local blocks take `mean_weight × arterial_speedup`). The generator parameters are
   attached as metadata, plus `"arterial_nodes"` (sorted nodes touching a fast block) and
-  `"arterial_block_share"` (fast share of the kept blocks), and `"attractor_nodes"`
-  (sorted nodes on a ring).
+  `"arterial_block_share"` (fast share of the kept blocks), `"attractor_nodes"`
+  (sorted nodes on a ring), and `"local_median_weight"`, the median travel time of the
+  directed local blocks (neither fast nor on a ring): the typical street, used as the
+  reference for the efficiency of a route (`routeEfficiency`).
 Node `(i, j)` has index `i + nx*(j-1)`.
 """
 function buildCityLattice(nx::Int, ny::Int;
@@ -298,7 +300,8 @@ function buildCityLattice(nx::Int, ny::Int;
 	# an arterial road's mean_weight is that of its fast blocks; its local blocks are slower
 	block_mean(k) = edge_attr[k] ? weight_mean / attractor_speedup : (r = dedges[k][3];
 		roads.mean_weight[r] * (roads.arterial[r] && !edge_fast[k] ? arterial_speedup : 1.0))
-	weight_matrix = sparse(Is, Js, [block_mean(k) * factor[k] for k in 1:E], N, N)
+	edge_w = [block_mean(k) * factor[k] for k in 1:E]
+	weight_matrix = sparse(Is, Js, edge_w, N, N)
 
 	# --- coordinates -----------------------------------------------------------------
 	lat0, lon0 = origin
@@ -328,6 +331,9 @@ function buildCityLattice(nx::Int, ny::Int;
 		push!(ring_nodes, a, b)
 	end
 	metadata!(roads, "attractor_nodes", sort!(collect(ring_nodes)); style = :note)
+	lw = sort(edge_w[is_local])
+	metadata!(roads, "local_median_weight", isempty(lw) ? NaN :
+		(lw[(length(lw) + 1) ÷ 2] + lw[length(lw) ÷ 2 + 1]) / 2; style = :note)
 	metadata!(roads, "arterial_block_share", count(fast .& keep) / max(count(keep), 1);
 		style = :note)
 

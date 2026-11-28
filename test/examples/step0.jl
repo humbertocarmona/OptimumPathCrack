@@ -6,7 +6,8 @@ ends and no road-to-road variation; block travel times have mean 1 and only a we
 uncorrelated disorder of strength β, which breaks the ties of the uniform grid. For OD
 pairs at distance L (in blocks) it measures
 
-  η   = efficiency, (L / v₀) / T₁ with v₀ = 1 block per unit time (`routeEfficiency`);
+  η   = efficiency, (L / v₀) / T₁ with v₀ = 1 block per median local block time
+        (`routeEfficiency`; the median is the lattice metadata "local_median_weight");
   N_ε = removals made while the fastest route takes at most (1 + ε) T₁ (`removalsWithin`),
         from one crack stopped at (1 + max ε) T₁;
 
@@ -37,8 +38,9 @@ function step0(; n = 256, Ls = [5, 10, 20, 30, 40, 50, 60], betas = [0.01, 0.03,
 	seeds = 1:4, pairs = 200, eps = [0.1, 0.2, 0.3, 0.5, 1.0], verbose = true)
 	out = DataFrame()
 	for β in betas, seed in seeds
-		g, _, _, wm, _ = buildCityLattice(n, n; STEP0..., beta = β, pbc = true, block = 100.0,
-			seed = seed)
+		g, _, _, wm, roads = buildCityLattice(n, n; STEP0..., beta = β, pbc = true,
+			block = 100.0, seed = seed)
+		t_med = metadata(roads, "local_median_weight")
 		net = CrackNetwork(g, wm)
 		ok = falses(nv(g))
 		ok[argmax(length, strongly_connected_components(g))] .= true
@@ -52,7 +54,7 @@ function step0(; n = 256, Ls = [5, 10, 20, 30, 40, 50, 60], betas = [0.01, 0.03,
 			T1 = res.path_costs[1]
 			ne = removalsWithin(res.path_costs, length(res.removed), eps)
 			rows[t] = merge((beta = β, seed = seed, L = L, pair = j, dist = hypot(dx, dy),
-					T1 = T1, eta = routeEfficiency(T1, hypot(dx, dy))),
+					T1 = T1, eta = routeEfficiency(T1, hypot(dx, dy); speed = 1 / t_med)),
 				NamedTuple{Tuple(Symbol("ne_e", replace(string(e), "." => "p")) for e in eps)}(Tuple(ne)))
 		end
 		df = DataFrame(rows)
