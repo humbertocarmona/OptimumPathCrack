@@ -748,3 +748,33 @@ end
               maximum(length, strongly_connected_components(g0))
     end
 end
+
+@testset "explicit fast blocks" begin
+    # an L-shaped fast road from (5,10) to (30,10) to (30,40) on an open 40×40 lattice
+    n = 40; node(i, j) = i + n * (j - 1)
+    fb = vcat([(node(i, 10), node(i + 1, 10)) for i in 5:29],
+              [(node(30, j + 1), node(30, j)) for j in 10:39])
+    g, _, _, wm, r = buildCityLattice(n, n; pbc = false, beta = 2.0, mean_degree = 3.0,
+        oneway_fraction = 1.0, arterial_fraction = 0.0, arterial_speedup = 2.0,
+        arterial_segment_cv = 0.0, road_cv = 0.0, fast_blocks = fb, seed = 3)
+    for (u, v) in fb
+        @test has_edge(g, u, v) && has_edge(g, v, u)          # kept and two-way
+        @test wm[u, v] ≈ 0.5 && wm[v, u] ≈ 0.5
+    end
+    @test metadata(r, "fast_blocks") == length(fb)
+    @test Set(metadata(r, "arterial_nodes")) == Set(Iterators.flatten(fb))
+    @test_throws ArgumentError buildCityLattice(n, n; pbc = false, arterial_fraction = 0.0,
+        fast_blocks = [(node(1, 1), node(3, 1))])
+    @test_throws ArgumentError buildCityLattice(n, n; pbc = false, arterial_fraction = 0.1,
+        fast_blocks = fb)
+    # factors: first block listed twice (0.6 and 1.0 -> 0.8), the others at 0.7
+    fb2 = vcat(fb[1:1], fb)
+    fac = vcat([0.6, 1.0], fill(0.7, length(fb) - 1))
+    g2, _, _, wm2, _ = buildCityLattice(n, n; pbc = false, beta = 2.0, mean_degree = 3.0,
+        oneway_fraction = 1.0, arterial_fraction = 0.0, arterial_speedup = 2.0,
+        arterial_segment_cv = 0.0, road_cv = 0.0, fast_blocks = fb2, fast_block_factor = fac, seed = 3)
+    @test wm2[fb[1]...] ≈ 0.4 && wm2[reverse(fb[1])...] ≈ 0.4
+    @test all(wm2[u, v] ≈ 0.35 for (u, v) in fb[2:end])
+    @test_throws ArgumentError buildCityLattice(n, n; pbc = false, arterial_fraction = 0.0,
+        fast_blocks = fb, fast_block_factor = [1.0])
+end

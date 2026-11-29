@@ -75,6 +75,16 @@ Road structure:
   spanning tree of the coarse grid plus this fraction of the other coarse links
   (`0` = tree, `1` = full grid). The fast length is then about `(1 + loop_fraction)/s`
   of all blocks.
+- `fast_blocks = nothing`: explicit fast blocks, as pairs `(u, v)` of neighbouring node
+  indices (either order), e.g. the fast roads of a real city mapped onto the lattice.
+  They replace `arterial_fraction`/`arterial_spacing` (which must then give no
+  arterials: `arterial_fraction = 0`, `arterial_spacing = 0`), take the mean weight of
+  their road divided by `arterial_speedup` (with `arterial_segment_cv` variation), are
+  two-way when `arterials_twoway`, and are never removed for `mean_degree`.
+- `fast_block_factor = nothing`: optional factors, one per entry of `fast_blocks`, that
+  multiply the mean travel time of those blocks (e.g. `1/(|cos θ| + |sin θ|)` so that a
+  staircase of blocks following a road at angle θ keeps the road's true length). A block
+  listed twice takes the mean of its factors.
 - `attractor_rings = Int[]`: mobility attractors as in the controlled lattice of
   Cornacchia et al. (arXiv:2510.02582): for each `d`, the square of side `2d` blocks centred
   on node `((nx+1)÷2, (ny+1)÷2)` becomes a two-way ring road whose blocks take
@@ -141,6 +151,8 @@ function buildCityLattice(nx::Int, ny::Int;
 	arterial_fraction::Float64 = 0.1,
 	arterial_spacing::Int = 0,
 	loop_fraction::Float64 = 1.0,
+	fast_blocks::Union{Nothing, AbstractVector{<:Tuple{Integer, Integer}}} = nothing,
+	fast_block_factor::Union{Nothing, AbstractVector{<:Real}} = nothing,
 	attractor_rings::Vector{Int} = Int[],
 	attractor_speedup::Float64 = 2.0,
 	arterials_twoway::Bool = true,
@@ -171,6 +183,9 @@ function buildCityLattice(nx::Int, ny::Int;
 								  "lattice (pbc: sides multiple of s, ≥ 3 coarse lines)"))
 	end
 	attractor_speedup > 0 || throw(ArgumentError("attractor_speedup must be > 0"))
+	if fast_blocks !== nothing && (s_art > 0 || arterial_fraction > 0)
+		throw(ArgumentError("fast_blocks needs arterial_spacing = 0 and arterial_fraction = 0"))
+	end
 	ccx, ccy = (nx + 1) ÷ 2, (ny + 1) ÷ 2
 	for d in attractor_rings
 		(d >= 1 && ccx - d >= 1 && ccx + d <= nx && ccy - d >= 1 && ccy + d <= ny) ||
@@ -233,6 +248,30 @@ function buildCityLattice(nx::Int, ny::Int;
 		fast .= _coarse_links(nx, ny, s_art, pbc, loop_fraction,
 			Random.Xoshiro(UInt64[seed % UInt64, 3]), segments)
 	end
+	custom = falses(length(segments))
+	seg_factor = ones(length(segments))
+	if fast_blocks !== nothing
+		fast_block_factor === nothing || length(fast_block_factor) == length(fast_blocks) ||
+			throw(ArgumentError("fast_block_factor must have one entry per fast block"))
+		fsum = Dict{Tuple{Int, Int}, Float64}(); fcnt = Dict{Tuple{Int, Int}, Int}()
+		for (t, (u, v)) in enumerate(fast_blocks)
+			key = (min(u, v), max(u, v))
+			fsum[key] = get(fsum, key, 0.0) + (fast_block_factor === nothing ? 1.0 : fast_block_factor[t])
+			fcnt[key] = get(fcnt, key, 0) + 1
+		end
+		want = keys(fsum)
+		for (k, (a, b, _, _, _)) in enumerate(segments)
+			key = (min(a, b), max(a, b))
+			if key in want
+				custom[k] = true
+				seg_factor[k] = fsum[key] / fcnt[key]
+			end
+		end
+		n_found = count(custom)
+		n_found == length(want) || throw(ArgumentError("fast_blocks: $(length(want) - n_found) " *
+			"pairs are not blocks of the lattice"))
+		fast .|= custom
+	end
 
 	# attractor rings: segment from node (i, j) along a row (or column) on the ring
 	attr = falses(length(segments))
@@ -262,7 +301,8 @@ function buildCityLattice(nx::Int, ny::Int;
 
 	# --- directed edges --------------------------------------------------------------
 	# direction of each block: +1 forward, -1 backward, 0 two-way
-	segdir = [attr[k] ? 0 : roads.direction[sg[3]] for (k, sg) in enumerate(segments)]
+	segdir = [(attr[k] || (custom[k] && arterials_twoway)) ? 0 : roads.direction[sg[3]]
+		for (k, sg) in enumerate(segments)]
 	n_traps_fixed = 0
 	if twoway_traps
 		# Removing blocks can leave a one-way road ending at a node that can only be entered
@@ -286,6 +326,8 @@ function buildCityLattice(nx::Int, ny::Int;
 	# (src, dst, road, midpoint x, midpoint y, forward?)
 	dedges = Tuple{Int, Int, Int, Int, Int, Bool}[]
 	edge_fast = Bool[]
+	edge_custom = Bool[]
+	edge_sfac = Float64[]
 	edge_attr = Bool[]
 	for (k, (a, b, road, mx, my)) in enumerate(segments)
 		keep[k] || continue
@@ -294,6 +336,8 @@ function buildCityLattice(nx::Int, ny::Int;
 		dir >= 0 && (push!(dedges, (a, b, road, mx, my, true)); push!(edge_fast, fast[k]))
 		dir <= 0 && (push!(dedges, (b, a, road, mx, my, false)); push!(edge_fast, fast[k]))
 		append!(edge_attr, fill(attr[k], length(dedges) - n0))
+		append!(edge_custom, fill(custom[k] && !attr[k], length(dedges) - n0))
+		append!(edge_sfac, fill(seg_factor[k], length(dedges) - n0))
 	end
 
 	# --- weights ---------------------------------------------------------------------
@@ -326,7 +370,8 @@ function buildCityLattice(nx::Int, ny::Int;
 	end
 	distance_matrix = sparse(Is, Js, fill(block, E), N, N)
 	# an arterial road's mean_weight is that of its fast blocks; its local blocks are slower
-	block_mean(k) = edge_attr[k] ? weight_mean / attractor_speedup : (r = dedges[k][3];
+	block_mean(k) = edge_attr[k] ? weight_mean / attractor_speedup :
+		edge_custom[k] ? roads.mean_weight[dedges[k][3]] * edge_sfac[k] / arterial_speedup : (r = dedges[k][3];
 		roads.mean_weight[r] * (roads.arterial[r] && !edge_fast[k] ? arterial_speedup : 1.0))
 	edge_w = [block_mean(k) * factor[k] for k in 1:E]
 	weight_matrix = sparse(Is, Js, edge_w, N, N)
@@ -345,7 +390,8 @@ function buildCityLattice(nx::Int, ny::Int;
 		"weight_mean" => weight_mean, "road_cv" => road_cv, "beta" => beta,
 		"hurst" => hurst, "direction_rho" => direction_rho,
 		"arterial_segment_cv" => arterial_segment_cv, "mean_degree" => mean_degree,
-		"pbc" => pbc, "block" => block, "seed" => seed)
+		"pbc" => pbc, "block" => block, "seed" => seed,
+		"fast_blocks" => fast_blocks === nothing ? 0 : count(custom))
 	for (k, v) in params
 		metadata!(roads, k, v; style = :note)
 	end
