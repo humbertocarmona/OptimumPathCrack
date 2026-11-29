@@ -88,6 +88,11 @@ Road structure:
   (undirected degree), between about 2.5 and 4. Values below 4 are reached by removing
   randomly chosen local blocks (both directions); arterials are never cut. On an open
   lattice (`pbc = false`) the maximum is below 4 because of the boundary.
+- `twoway_traps = true`: after the removals, every one-way block at a node that could only
+  be entered or only be left (a one-way road cut short, or two one-way roads meeting head
+  on) becomes two-way, as real dead-end streets are. The number of blocks changed is in
+  the metadata `"twoway_traps_fixed"`. `false` keeps the traps (the model before
+  2026-11-29).
 
 Weights:
 - `weight_mean = 1.0`: mean travel time of a local block.
@@ -147,6 +152,7 @@ function buildCityLattice(nx::Int, ny::Int;
 	direction_rho::Float64 = 0.0,
 	arterial_segment_cv::Float64 = 0.02,
 	mean_degree::Float64 = 4.0,
+	twoway_traps::Bool = true,
 	pbc::Bool = true,
 	block::Float64 = 100.0,
 	origin::Tuple{Float64, Float64} = (-3.7327, -38.5270),
@@ -255,13 +261,35 @@ function buildCityLattice(nx::Int, ny::Int;
 	keep[local_segments[randperm(rng, length(local_segments))[1:n_remove]]] .= false
 
 	# --- directed edges --------------------------------------------------------------
+	# direction of each block: +1 forward, -1 backward, 0 two-way
+	segdir = [attr[k] ? 0 : roads.direction[sg[3]] for (k, sg) in enumerate(segments)]
+	n_traps_fixed = 0
+	if twoway_traps
+		# Removing blocks can leave a one-way road ending at a node that can only be entered
+		# (a trap) or only be left. Real dead ends are two-way, so every kept block at such a
+		# node becomes two-way. Adding a direction never creates a new trap, so one pass is
+		# enough; no random numbers are drawn.
+		nin = zeros(Int, N); nout = zeros(Int, N)
+		for (k, (a, b, _, _, _)) in enumerate(segments)
+			keep[k] || continue
+			segdir[k] >= 0 && (nout[a] += 1; nin[b] += 1)
+			segdir[k] <= 0 && (nout[b] += 1; nin[a] += 1)
+		end
+		bad = [(nin[v] == 0) ⊻ (nout[v] == 0) for v in 1:N]
+		for (k, (a, b, _, _, _)) in enumerate(segments)
+			if keep[k] && segdir[k] != 0 && (bad[a] || bad[b])
+				segdir[k] = 0
+				n_traps_fixed += 1
+			end
+		end
+	end
 	# (src, dst, road, midpoint x, midpoint y, forward?)
 	dedges = Tuple{Int, Int, Int, Int, Int, Bool}[]
 	edge_fast = Bool[]
 	edge_attr = Bool[]
 	for (k, (a, b, road, mx, my)) in enumerate(segments)
 		keep[k] || continue
-		dir = attr[k] ? 0 : roads.direction[road]
+		dir = segdir[k]
 		n0 = length(dedges)
 		dir >= 0 && (push!(dedges, (a, b, road, mx, my, true)); push!(edge_fast, fast[k]))
 		dir <= 0 && (push!(dedges, (b, a, road, mx, my, false)); push!(edge_fast, fast[k]))
@@ -336,6 +364,7 @@ function buildCityLattice(nx::Int, ny::Int;
 		(lw[(length(lw) + 1) ÷ 2] + lw[length(lw) ÷ 2 + 1]) / 2; style = :note)
 	metadata!(roads, "arterial_block_share", count(fast .& keep) / max(count(keep), 1);
 		style = :note)
+	metadata!(roads, "twoway_traps_fixed", n_traps_fixed; style = :note)
 
 	return g, coords, distance_matrix, weight_matrix, roads
 end

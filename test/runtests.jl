@@ -732,3 +732,19 @@ end
     @test metadata(r2, "local_median_weight") ≈ quantile(d, 0.5) / mean(d) rtol = 1e-2
     @test median(nonzeros(w2)) < metadata(r2, "local_median_weight")
 end
+
+@testset "no one-way traps" begin
+    # one-way roads cut short by dead ends become two-way: no node can only be entered or left
+    for p in (0.5, 1.0)
+        g, _, _, _, r = buildCityLattice(64, 64; beta = 2.0, mean_degree = 3.0, oneway_fraction = p,
+            arterial_spacing = 8, loop_fraction = 0.5, road_cv = 0.0, seed = 3)
+        ind, outd = indegree(g), outdegree(g)
+        @test !any(((ind .== 0) .⊻ (outd .== 0)))
+        @test metadata(r, "twoway_traps_fixed") > 0
+        g0, _, _, _, _ = buildCityLattice(64, 64; beta = 2.0, mean_degree = 3.0, oneway_fraction = p,
+            arterial_spacing = 8, loop_fraction = 0.5, road_cv = 0.0, seed = 3, twoway_traps = false)
+        @test any(((indegree(g0) .== 0) .⊻ (outdegree(g0) .== 0)))
+        @test maximum(length, strongly_connected_components(g)) >
+              maximum(length, strongly_connected_components(g0))
+    end
+end
